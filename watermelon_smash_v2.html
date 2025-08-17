@@ -1,0 +1,444 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>スイカ割りゲーム 🍉</title>
+<meta name="theme-color" content="#0f172a">
+<style>
+  :root{
+    --bg:#0b1220; --panel:#0f172a; --ink:#e5e7eb; --muted:#9ca3af; --accent:#22c55e;
+  }
+  html,body{height:100%}
+  body{margin:0; background: radial-gradient(1200px 800px at 20% -10%, #132a59, transparent 60%), var(--bg);
+    color:var(--ink); font-family: "Hiragino Kaku Gothic ProN","Yu Gothic","Noto Sans JP", system-ui, -apple-system, sans-serif;}
+  .wrap{max-width:980px; margin:0 auto; padding:16px 12px 100px;}
+  header{display:flex; align-items:center; gap:12px; margin-bottom:8px;}
+  .logo{width:60px;height:60px;border-radius:16px;display:grid;place-items:center;background:linear-gradient(135deg,#34d399,#22c55e);box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:28px}
+  h1{margin:0;font-size:clamp(20px,4vw,28px)}
+  .sub{color:var(--muted);font-size:13px}
+  .hud{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0}
+  .pill{background:#0b1220;border:1px solid #223a66;border-radius:999px;padding:8px 12px;font-weight:800}
+  .btn{background:#22c55e;color:#052e16;border:none;border-radius:14px;padding:10px 14px;font-size:18px;font-weight:900;cursor:pointer}
+  .btn-sec{background:#0b1220;border:1px solid #22c55e;color:#22c55e;border-radius:12px;padding:8px 12px;font-size:16px}
+  .canvas-wrap{position:relative;background:#061227;border:1px solid #1e2b46;border-radius:16px;overflow:hidden}
+  #game{width:100%;aspect-ratio:16/9;display:block}
+  .swing-btn{position:sticky;bottom:0;left:0;right:0;background:#020617;border-top:1px solid #1f2937;padding:12px;display:flex;gap:10px;justify-content:center}
+  .big{font-size:26px;padding:16px 24px;border-radius:18px}
+  .note{color:#9ca3af;font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">🥢</div>
+    <div>
+      <h1>スイカ割りゲーム</h1>
+      <div class="sub">タップでふりおろし！ 金のスイカはポイントアップ、くさったスイカは減点！</div>
+    </div>
+  </header>
+
+  <div class="hud">
+    <div class="pill">⏱️ <span id="time">60</span>s</div>
+    <div class="pill">⭐ スコア: <span id="score">0</span></div>
+    <div class="pill">🍉 +1 / 🟡 +5 / 🤢 -3</div>
+    <button id="start" class="btn">▶︎ スタート / リスタート</button>
+    <button id="pause" class="btn-sec">⏸ 一時停止</button>
+  </div>
+
+  <div class="canvas-wrap">
+    <canvas id="game" width="960" height="540" aria-label="game"></canvas>
+  </div>
+
+  <div class="swing-btn">
+    <button id="swing" class="btn big">🥢 ふりおろす！ (Space)</button>
+  </div>
+
+  <div class="note">※iPad/PC対応。Safariで開いて「ホーム画面に追加」するとアプリ風に遊べるよ。</div>
+</div>
+
+<script>
+/* ====== 簡単設定 ====== */
+const CONFIG = {
+  duration: 60,
+  spawnMin: 450,
+  spawnMax: 1600,
+  baseSpeed: 120,
+  goldenChance: 0.12,
+  rottenChance: 0.15,
+  stickCooldown: 400,
+  hitWindowMs: 140,
+  scores: { normal: 1, golden: 5, rotten: -3 }
+};
+
+/* ====== 変数 ====== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const ui = {
+  score: document.getElementById('score'),
+  time: document.getElementById('time'),
+  start: document.getElementById('start'),
+  pause: document.getElementById('pause'),
+  swing: document.getElementById('swing')
+};
+
+let state = {
+  running: false,
+  paused: false,
+  tLeft: CONFIG.duration,
+  score: 0,
+  lastTime: 0,
+  entities: [],
+  nextSpawn: 0,
+  swinging: false,
+  lastSwingTime: -99999
+};
+
+function reset(){
+  state.running=false;
+  state.paused=false;
+  state.tLeft=CONFIG.duration;
+  state.score=0;
+  state.entities=[];
+  state.nextSpawn=0;
+  state.swinging=false;
+  ui.score.textContent=0;
+  ui.time.textContent=CONFIG.duration;
+  drawTitle();
+}
+
+function start(){
+  state.running=true;
+  state.paused=false;
+  state.lastTime=performance.now();
+  requestAnimationFrame(loop);
+}
+
+function pauseToggle(){
+  state.paused = !state.paused;
+  ui.pause.textContent = state.paused ? "▶︎ 再開" : "⏸ 一時停止";
+  if(!state.paused){
+    state.lastTime = performance.now();
+    requestAnimationFrame(loop);
+  }
+}
+
+function rand(a,b){ return a + Math.random()*(b-a); }
+function chance(p){ return Math.random() < p; }
+
+function spawn(){
+  const yBase = canvas.height*0.6;
+  const vy = rand(-30, 30);
+  let type = "normal";
+  const r = Math.random();
+  if(r < CONFIG.goldenChance) type = "golden";
+  else if(r < CONFIG.goldenChance + CONFIG.rottenChance) type = "rotten";
+  const scale = rand(1.0, 1.35);
+  const speed = CONFIG.baseSpeed * rand(0.8,1.8) * (type==="golden"?1.2:1) * (type==="rotten"?0.9:1);
+  const dir = chance(0.5) ? 1 : -1;
+  const x = dir===1 ? -80 : canvas.width+80;
+  const y = yBase + rand(-40,40);
+  const rot = rand(-0.05, 0.05);
+  const radius = 34*scale;
+  state.entities.push({
+    kind: "melon",
+    type, x, y, r: radius, vx: speed*dir, vy, rot, angle: 0, alive: true, hit:false
+  });
+  state.nextSpawn = performance.now() + rand(CONFIG.spawnMin, CONFIG.spawnMax);
+}
+
+function swing(){
+  const now = performance.now();
+  if(now - state.lastSwingTime < CONFIG.stickCooldown) return;
+  state.lastSwingTime = now;
+  state.swinging = true;
+  setTimeout(()=> state.swinging=false, CONFIG.hitWindowMs);
+  const cx = canvas.width*0.5, cy = canvas.height*0.78;
+  const range = canvas.height*0.28;
+  state.entities.forEach(e=>{
+    if(!e.alive || e.hit) return;
+    const dx = e.x - cx, dy = e.y - cy;
+    const dist = Math.hypot(dx,dy);
+    if(dist < range && e.y > canvas.height*0.45){
+      e.hit = true; e.alive=false;
+      const add = e.type==="golden"?CONFIG.scores.golden : e.type==="rotten"?CONFIG.scores.rotten : CONFIG.scores.normal;
+      state.score += add;
+      ui.score.textContent = state.score;
+      splitMelon(e);
+    }
+  });
+}
+
+const particles = [];
+function addSeedBurst(x,y,count=14){
+  for(let i=0;i<count;i++){
+    particles.push({x,y, vx:rand(-220,220), vy:rand(-260,-80), life: rand(0.5,0.9), t:0, color:"#111", size:rand(2,3.6)});
+  }
+}
+function makeSparkle(x,y){
+  for(let i=0;i<12;i++){
+    particles.push({x,y, vx:rand(-160,160), vy:rand(-200,-60), life: rand(0.4,0.8), t:0, color:"#ffd84d", size:rand(2.5,4)});
+  }
+}
+function makeStink(x,y){
+  for(let i=0;i<6;i++){
+    particles.push({x:x+rand(-10,10), y:y+rand(-10,10), vx:0, vy:rand(-30,-10), life: rand(0.8,1.2), t:0, color:"rgba(160,180,90,0.6)", size:rand(3,6), stink:true});
+  }
+}
+
+function splitMelon(e){
+  if(e.type==="golden"){ makeSparkle(e.x,e.y); }
+  else if(e.type==="rotten"){ makeStink(e.x,e.y); }
+  addSeedBurst(e.x,e.y);
+
+  // 2つの半月ピースを追加
+  const speed = 220;
+  const halves = [
+    { side:-1, vx:-speed, vy:-speed*0.6, rot:-0.2 },
+    { side: 1, vx: speed, vy:-speed*0.6, rot: 0.2 }
+  ];
+  halves.forEach(h=>{
+    state.entities.push({
+      kind: "half",
+      type: e.type,
+      x: e.x + h.side*8, y: e.y,
+      r: e.r, vx: h.vx, vy: h.vy,
+      rot: h.rot, angle: 0, alive: true, t:0
+    });
+  });
+}
+
+function update(dt){
+  state.tLeft -= dt;
+  if(state.tLeft < 0){ state.tLeft = 0; state.running=false; }
+  ui.time.textContent = Math.ceil(state.tLeft);
+
+  if(performance.now() > state.nextSpawn){ spawn(); }
+
+  state.entities.forEach(ent=>{
+    ent.x += ent.vx*dt;
+    ent.y += ent.vy*dt;
+    ent.vy += (ent.kind==="half" ? 500 : 0) * dt; // halves fall a bit
+    ent.angle += ent.rot;
+    if(ent.kind==="half"){ ent.t += dt; if(ent.t>1.6) ent.alive=false; }
+  });
+  state.entities = state.entities.filter(e=>
+    e.alive && e.x>-200 && e.x<canvas.width+200 && e.y>-200 && e.y<canvas.height+200
+  );
+
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i]; p.t += dt;
+    p.x += p.vx*dt; p.y += p.vy*dt; 
+    if(p.stink){ p.vx += Math.sin(p.t*6)*6*dt; }
+    else{ p.vy += 600*dt; }
+    if(p.t > p.life) particles.splice(i,1);
+  }
+}
+
+function drawBg(){
+  ctx.fillStyle = "#03122a";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  const h = canvas.height*0.25;
+  ctx.fillStyle = "#06264c";
+  ctx.fillRect(0, canvas.height - h, canvas.width, h);
+  ctx.strokeStyle = "rgba(255,255,255,.05)";
+  ctx.lineWidth = 2;
+  for(let i=0;i<4;i++){
+    ctx.beginPath();
+    const y = canvas.height - h + i*18 + 10;
+    for(let x=0;x<=canvas.width;x+=24){
+      ctx.lineTo(x, y + Math.sin((x+i*60)/40)*4);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawStick(){
+  const cx = canvas.width*0.5, cy = canvas.height*0.78;
+  ctx.save();
+  ctx.translate(cx, cy);
+  const a = state.swinging? -1.2 : -0.2;
+  ctx.rotate(a);
+  ctx.fillStyle="#d4b48c";
+  ctx.fillRect(0,-10,160,20);
+  ctx.fillStyle="#a97c50";
+  ctx.fillRect(-18,-12,36,24);
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = 0.08;
+  ctx.beginPath();
+  ctx.fillStyle = "#22c55e";
+  ctx.moveTo(cx,cy);
+  ctx.arc(cx,cy, canvas.height*0.28, 0.2*Math.PI, 1.5*Math.PI);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawWatermelonRind(r){
+  // outer dark rind
+  ctx.fillStyle = "#0d5d3e";
+  ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.fill();
+  // stripes (lighter)
+  ctx.strokeStyle = "#29a66e";
+  ctx.lineWidth = Math.max(4, r*0.14);
+  for(let i=0;i<6;i++){
+    ctx.beginPath();
+    ctx.ellipse(0,0,r*(1-0.12*Math.abs(i-2.5)), r, (i-2.5)*0.35, 0, Math.PI*2);
+    ctx.stroke();
+  }
+  // thin white rind edge
+  ctx.strokeStyle = "#f0fdf4";
+  ctx.lineWidth = Math.max(2, r*0.06);
+  ctx.beginPath(); ctx.arc(0,0,r*0.96,0,Math.PI*2); ctx.stroke();
+  // shine
+  ctx.fillStyle = "rgba(255,255,255,.18)";
+  ctx.beginPath(); ctx.ellipse(-r*0.35,-r*0.35, r*0.28, r*0.16, 0, 0, Math.PI*2); ctx.fill();
+  // stem
+  ctx.fillStyle = "#704214";
+  ctx.fillRect(-3,-r-7,6,12);
+}
+
+function drawMelon(ent){
+  ctx.save();
+  ctx.translate(ent.x, ent.y);
+  ctx.rotate(ent.angle);
+  if(ent.type==="golden"){
+    const g = ctx.createLinearGradient(-ent.r,-ent.r,ent.r,ent.r);
+    g.addColorStop(0,"#fff4c2"); g.addColorStop(0.5,"#ffd84d"); g.addColorStop(1,"#e6a400");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0,0,ent.r,0,Math.PI*2); ctx.fill();
+    // sparkles
+    ctx.fillStyle = "#fff6d6";
+    for(let i=0;i<6;i++){
+      const a = i*Math.PI/3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a)*ent.r*0.5, Math.sin(a)*ent.r*0.5);
+      ctx.lineTo(Math.cos(a+0.2)*ent.r*0.7, Math.sin(a+0.2)*ent.r*0.7);
+      ctx.lineTo(Math.cos(a-0.2)*ent.r*0.7, Math.sin(a-0.2)*ent.r*0.7);
+      ctx.closePath(); ctx.fill();
+    }
+  }else if(ent.type==="rotten"){
+    ctx.fillStyle = "#6b6b48";
+    ctx.beginPath(); ctx.arc(0,0,ent.r,0,Math.PI*2); ctx.fill();
+    // mold patches
+    ctx.fillStyle = "rgba(120,150,80,.7)";
+    for(let i=0;i<4;i++){
+      ctx.beginPath();
+      ctx.ellipse(rand(-ent.r*0.3, ent.r*0.3), rand(-ent.r*0.3, ent.r*0.3), ent.r*rand(0.15,0.25), ent.r*rand(0.12,0.2), rand(0,Math.PI), 0, Math.PI*2);
+      ctx.fill();
+    }
+  }else{
+    drawWatermelonRind(ent.r);
+  }
+  ctx.restore();
+}
+
+function drawHalf(ent){
+  const r = ent.r;
+  ctx.save();
+  ctx.translate(ent.x, ent.y);
+  ctx.rotate(ent.angle);
+  // white rind
+  ctx.fillStyle = "#f0fdf4";
+  ctx.beginPath();
+  ctx.arc(0,0,r,Math.PI*0.2, Math.PI*1.8, false);
+  ctx.lineTo(0,0); ctx.closePath(); ctx.fill();
+  // green rind
+  ctx.fillStyle = "#0d5d3e";
+  ctx.beginPath();
+  ctx.arc(0,0,r*0.94,Math.PI*0.2, Math.PI*1.8, false);
+  ctx.lineTo(0,0); ctx.closePath(); ctx.fill();
+  // red flesh
+  let fleshColor = "#ff3b5c";
+  if(ent.type==="rotten") fleshColor = "#9a4b4b";
+  if(ent.type==="golden") fleshColor = "#ffd84d";
+  ctx.fillStyle = fleshColor;
+  ctx.beginPath();
+  ctx.arc(0,0,r*0.8,Math.PI*0.2, Math.PI*1.8, false);
+  ctx.lineTo(0,0); ctx.closePath(); ctx.fill();
+  // seeds
+  ctx.fillStyle = ent.type==="golden" ? "#7a5c00" : "#111";
+  for(let i=0;i<12;i++){
+    const a = rand(0.3,2.7);
+    const rr = r*rand(0.2,0.65);
+    ctx.beginPath();
+    ctx.ellipse(Math.cos(a)*rr, Math.sin(a)*rr*0.7, 3, 6, a, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawParticles(){
+  particles.forEach(p=>{
+    ctx.globalAlpha = Math.max(0,1 - p.t/p.life);
+    ctx.fillStyle = p.color;
+    if(p.stink){
+      // soft blob
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, p.size*2.2, p.size*1.2, 0, 0, Math.PI*2);
+      ctx.fill();
+    }else{
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, p.size, p.size*1.6, 0.3, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+
+function drawTitle(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  drawBg();
+  drawStick();
+  ctx.fillStyle="#e5e7eb"; ctx.textAlign="center";
+  ctx.font="700 42px system-ui, -apple-system, 'Noto Sans JP', sans-serif";
+  ctx.fillText("スイカ割りゲーム", canvas.width/2, canvas.height/2 - 20);
+  ctx.font="20px system-ui, -apple-system"; ctx.fillStyle="#9ca3af";
+  ctx.fillText("▶︎ スタート を押してね（Space でもOK）", canvas.width/2, canvas.height/2 + 16);
+}
+
+function loop(now){
+  if(!state.running || state.paused) return;
+  const dt = Math.min(0.05, (now - state.lastTime)/1000);
+  state.lastTime = now;
+  update(dt);
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  drawBg();
+  state.entities.forEach(ent=>{
+    if(ent.kind==="melon") drawMelon(ent);
+    else if(ent.kind==="half") drawHalf(ent);
+  });
+  drawParticles();
+  drawStick();
+
+  if(state.tLeft > 0){
+    requestAnimationFrame(loop);
+  }else{
+    ctx.fillStyle="#e5e7eb";
+    ctx.textAlign="center";
+    ctx.font="700 40px system-ui, -apple-system, 'Noto Sans JP'"; 
+    ctx.fillText("おしまい！ スコア: "+state.score, canvas.width/2, canvas.height/2);
+    ctx.font="18px system-ui, -apple-system"; 
+    ctx.fillStyle="#9ca3af";
+    ctx.fillText("▶︎ スタート で もう一回", canvas.width/2, canvas.height/2 + 30);
+  }
+}
+
+/* ====== イベント ====== */
+ui.start.addEventListener('click', ()=>{ reset(); start(); });
+ui.pause.addEventListener('click', pauseToggle);
+ui.swing.addEventListener('click', ()=>{ if(state.running && !state.paused) swing(); });
+
+window.addEventListener('keydown', (e)=>{
+  if(e.code === 'Space'){ e.preventDefault(); swing(); }
+  if(e.code === 'Enter' && !state.running){ reset(); start(); }
+  if(e.code === 'KeyP'){ pauseToggle(); }
+});
+
+// 初期描画
+reset();
+</script>
+</body>
+</html>
